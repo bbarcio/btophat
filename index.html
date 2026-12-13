@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Top Hat">
+<meta name="theme-color" content="#07050c">
+<title>Top Hat Blackjack</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<style>
+html,body{margin:0;height:100%;background:#07050c;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* ==================================================================
+   TOP HAT BLACKJACK  v2
+   Floating, articulated white gloves conjure cards from a top hat and
+   toss them onto the felt. After any win: Double-or-Nothing High/Low
+   with a spinning card you stop with HIGHER or LOWER.
+   Single file · Canvas 2D · Web Audio · no frameworks
+   ================================================================== */
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1,u=1,TOP=0,CX=0;const L={};let bgCanvas=null;
+let now=performance.now(),lastTs=now,T=0;
+
+/* ---------- utils ---------- */
+const rnd=Math.random,PI=Math.PI;
+const easeInOut=p=>p<.5?2*p*p:1-Math.pow(-2*p+2,2)/2;
+const easeOut=p=>1-Math.pow(1-p,3);
+const easeIn=p=>p*p*p;
+const easeOutBack=p=>{const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2);};
+const linear=p=>p;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function fmt(n){n=Math.round(n*100)/100;return n.toLocaleString('en-US',{maximumFractionDigits:2});}
+function rr(c,x,y,w,h,r){r=Math.min(r,w/2,h/2);c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();}
+
+/* ---------- tweens ---------- */
+let tweens=[];
+function tween(obj,props,dur,ease=easeInOut,arc=0){
+  return new Promise(res=>{
+    for(const tw of tweens) if(tw.obj===obj) for(const k in props) delete tw.to[k];
+    const from={};for(const k in props)from[k]=obj[k];
+    tweens.push({obj,from,to:Object.assign({},props),t0:now,dur:Math.max(1,dur*1000),ease,arc,res});
+  });
+}
+// drive(fn): call fn(eased 0..1) every frame — for arcs like a forearm swinging on its elbow
+function drive(fn,dur,ease=easeInOut){return new Promise(res=>tweens.push({fn,obj:null,from:{},to:{},t0:now,dur:Math.max(1,dur*1000),ease,res}));}
+function updateTweens(){
+  const keep=[];
+  for(const tw of tweens){
+    const p=Math.min(1,(now-tw.t0)/tw.dur),e=tw.ease(p);
+    if(tw.fn)tw.fn(e);
+    for(const k in tw.to) tw.obj[k]=tw.from[k]+(tw.to[k]-tw.from[k])*e;
+    if(tw.arc&&('y' in tw.to)) tw.obj.y-=tw.arc*Math.sin(PI*p);
+    if(p>=1) tw.res(); else keep.push(tw);
+  }
+  tweens=keep;
+}
+
+/* ---------- audio ---------- */
+let AC=null,master=null,noiseBuf=null;
+function audio(){
+  if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)();master=AC.createGain();master.gain.value=.8;master.connect(AC.destination);}catch(e){return null;}}
+  if(AC.state==='suspended')AC.resume();return AC;
+}
+function tone(f,d,type='sine',vol=.12,delay=0,slide=0){
+  if(!AC)return;const t=AC.currentTime+delay;const o=AC.createOscillator(),g=AC.createGain();
+  o.type=type;o.frequency.setValueAtTime(f,t);if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(20,f+slide),t+d);
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+.008);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+  o.connect(g);g.connect(master);o.start(t);o.stop(t+d+.05);
+}
+function noise(d,vol,freq,q=1,delay=0,type='bandpass'){
+  if(!AC)return;
+  if(!noiseBuf){noiseBuf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);const ch=noiseBuf.getChannelData(0);for(let i=0;i<ch.length;i++)ch[i]=Math.random()*2-1;}
+  const t=AC.currentTime+delay;const s=AC.createBufferSource();s.buffer=noiseBuf;
+  const f=AC.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=q;
+  const g=AC.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+  s.connect(f);f.connect(g);g.connect(master);s.start(t,Math.random()*.5);s.stop(t+d+.05);
+}
+const SFX={
+  swish(){noise(.18,.3,2200,.6)},
+  flip(){noise(.05,.28,5000,1.5)},
+  thwap(){noise(.07,.45,900,.8,0,'lowpass');noise(.03,.15,3500,1)},
+  chip(){tone(2400,.06,'triangle',.08);tone(3300,.05,'triangle',.06,.035)},
+  tap(){tone(700,.04,'square',.03)},
+  tick(){tone(2600+rnd()*300,.025,'square',.025);noise(.02,.08,6000,2)},
+  snap(){noise(.04,.9,3200,1.2);tone(1900,.03,'square',.05)},
+  tsk(){noise(.03,.4,4500,2);noise(.03,.4,4500,2,.16)},
+  thud(d=0){noise(.05,.18,500,1,d,'lowpass')},
+  shimmer(){[1568,2093,2637,3136,3951].forEach((f,i)=>tone(f,.35,'sine',.035,i*.045))},
+  win(){[523,659,784,1047].forEach((f,i)=>tone(f,.22,'triangle',.12,i*.08))},
+  bj(){[523,659,784,1047,1319,1568].forEach((f,i)=>tone(f,.25,'triangle',.12,i*.07))},
+  lose(){tone(330,.3,'sawtooth',.05,0,-110);tone(220,.45,'sawtooth',.05,.22,-80)},
+  push(){tone(500,.12,'triangle',.08);tone(500,.12,'triangle',.08,.16)},
+  clap(){noise(.09,.6,1400,.8);noise(.05,.3,2600,1,.01)},
+  coin(){tone(1800+rnd()*600,.08,'square',.025)},
+  bust(){tone(160,.35,'square',.05,0,-60)},
+  rub(){noise(.11,.12,2400,.5)},
+  crack(){[0,.07,.16,.21,.3].forEach(d=>{noise(.018,.7,1800+rnd()*1500,3,d);tone(900+rnd()*400,.015,'square',.03,d);});},
+  stop(){tone(880,.08,'triangle',.08);tone(1320,.12,'triangle',.08,.06)}
+};
+
+/* ---------- cards ---------- */
+const SUITS=['♠','♥','♦','♣'],RANKS=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+function newDeck(n){const d=[];for(let k=0;k<n;k++)for(const s of SUITS)for(let r=0;r<13;r++)d.push({r,s});return shuffle(d);}
+function makeCard(c){return{r:c.r,s:c.s,x:L.hat.x,y:L.hat.y,rot:0,flip:0,alpha:1,scale:1,lift:0,held:false};}
+const bjVal=r=>r===0?11:Math.min(10,r+1);
+const hiloRank=r=>r===0?14:r+1; // ace high
+function handTotal(cards){let t=0,a=0;for(const c of cards){t+=bjVal(c.r);if(c.r===0)a++;}while(t>21&&a>0){t-=10;a--;}return{t,soft:a>0};}
+const faceUp=c=>Math.cos(c.flip*PI)<0;
+
+/* ---------- state ---------- */
+const KEY='tophat_bj_credits';
+function load(){try{const v=parseFloat(localStorage.getItem(KEY));return isFinite(v)&&v>=0?v:1000;}catch(e){return 1000;}}
+let credits=load(),bet=0,lastBet=0,pot=0,streak=0;
+let state='bet',busy=false,roundActive=false,active=0;
+let shoe=newDeck(6),hiloDeck=newDeck(1);
+let dealer={cards:[]},hands=[],hiloHand={cards:[]},flying=[];
+let banner=null,particles=[],buttons=[],pressed=null,motes=[];
+function save(){try{localStorage.setItem(KEY,String(credits+bet+pot+(roundActive?hands.reduce((s,h)=>s+h.bet,0):0)));}catch(e){}}
+
+/* ==================================================================
+   GLOVES — articulated: 4 fingers × 3 joints + 2-joint thumb
+   Pose array (18): per finger [proximal, middle, distal flex, spread]
+   order pinky, ring, middle, index; then thumb [angle, flex]
+   Flex = curl toward palm (foreshortens in this top view).
+   ================================================================== */
+const FING=[
+  {bx:-16.5,by:0,  L:[14,10,8.5], r:[5.4,5.0,4.6]},
+  {bx:-5.5, by:3.5,L:[18.5,12.5,10],r:[5.9,5.5,5.1]},
+  {bx:5.5,  by:4.5,L:[20,13.5,11],r:[6.1,5.7,5.2]},
+  {bx:16.5, by:3,  L:[18,12,10],  r:[5.9,5.5,5.1]}];
+const TH={L:[17,13],r:[6.8,6.1]};
+let PT_A=1.55,PT_F=.55;
+const POSES={
+  relaxed: [.35,.35,.25,.13, .28,.3,.2,.05, .22,.25,.18,-.01, .25,.25,.15,-.09, 1.05,.15],
+  open:    [.05,.05,.03,.26, .03,.03,.02,.09, .02,.02,.01,-.03, .03,.03,.02,-.17, .55,0],
+  flat:    [.05,.05,.03,.07, .03,.03,.02,.02, .02,.02,.01,-.01, .03,.03,.02,-.04, 1.25,.05],
+  pinch:   [1.25,1.3,1.0,.05, 1.0,1.1,.9,.02, .55,.65,.45,0, .45,.55,.4,-.02, 1.95,.3],
+  fist:    [1.5,1.6,1.3,.04, 1.5,1.6,1.3,.02, 1.5,1.6,1.3,0, 1.45,1.6,1.3,-.02, 2.1,.5],
+  point:   [1.5,1.6,1.3,.04, 1.5,1.6,1.3,.02, 1.45,1.6,1.3,0, .05,.05,.03,-.03, PT_A,PT_F],
+  snapPrep:[1.3,1.4,1.1,.08, 1.1,1.2,1,.04, .8,1.0,.6,0, .3,.3,.2,-.08, 1.75,.35],
+  snapDone:[1.3,1.4,1.1,.08, 1.2,1.3,1.1,.04, 1.55,1.6,1.3,0, .25,.25,.15,-.1, .9,0],
+  grip:    [.85,.9,.7,.02, .85,.9,.7,.01, .85,.9,.7,0, .85,.9,.7,-.01, 1.3,.2],
+  lace:    [.3,.55,.45,0, .3,.55,.45,0, .3,.55,.45,0, .3,.55,.45,0, 1.15,.1],
+  stretch: [.08,.2,.15,0, .08,.2,.15,0, .08,.2,.15,0, .08,.2,.15,0, .9,0],
+  grab:    [1.1,1.2,.9,.05, .95,1.05,.8,.02, .55,.7,.5,0, .45,.6,.45,-.02, 1.4,.45],
+  cup:     [.28,.32,.22,.03, .24,.28,.2,.01, .2,.25,.18,0, .18,.22,.15,-.02, 1.05,.2],
+  roll:    [.5,.55,.4,.08, .42,.48,.32,.03, .36,.42,.3,0, .12,.15,.1,-.05, 1.2,.15],
+  offer:   [.6,.7,.5,.1, .45,.5,.38,.05, .3,.35,.28,0, .06,.08,.04,-.06, .75,.1],
+  flick:   [-.1,-.08,0,.3, -.12,-.08,0,.1, -.15,-.1,0,-.03, -.12,-.08,0,-.2, .6,0]
+};
+const poseObj=name=>Object.fromEntries(POSES[name].map((v,i)=>[i,v]));
+function setPose(g,name,dur=.2,ease=easeInOut){return tween(g.P,poseObj(name),dur,ease);}
+
+/* Wrist orientation: pitch tips the fingers out toward the viewer (cuff recedes
+   into the dark), roll turns the wrist about the forearm. Small perspective. */
+const HOMEROT=[.1,-.1],HOMEROLL=[-.42,.42],HOMEPITCH=.9,F3=260;
+const LIGHT=(()=>{const v=[-.45,-.6,.66],m=Math.hypot(...v);return v.map(a=>a/m);})();
+function mkGlove(mirror,phase,i){return{x:0,y:0,rot:HOMEROT[i],pitch:HOMEPITCH,roll:HOMEROLL[i],mirror,holding:null,phase,bob:1,task:0,P:POSES.relaxed.slice(),drumT:0,beckonT:0,twirl:false,tipS:{x:0,y:0},depth:0,bend:0,side:0};}
+// screen-left glove = dealer's right hand (thumb toward center); screen-right glove mirrored
+const gloves=[mkGlove(false,0,0),mkGlove(true,1.9,1)];
+
+function glovePose(g,t){
+  const b=g.bob;
+  let x=g.x+Math.sin(t*.7+g.phase)*5*u*b,y=g.y+Math.sin(t*1.5+g.phase)*5*u*b,rot=g.rot+Math.sin(t*1.1+g.phase)*.05*b;
+  let roll=g.roll+Math.sin(t*.9+g.phase)*.14*b,pitch=g.pitch+Math.sin(t*1.3+g.phase)*.07*b;
+  if(g.twirl){x+=Math.cos(t*10)*4*u;y+=Math.sin(t*10)*3*u;rot+=Math.sin(t*10)*.05;roll+=Math.sin(t*10)*.15;}
+  return{x,y,rot,roll,pitch,k:1+.14*g.depth};
+}
+function liveFlex(g,t){
+  const P=g.P.slice();
+  for(let i=0;i<4;i++){const br=Math.sin(t*1.3+i*.8+g.phase)*.05*g.bob;P[i*4]+=br;P[i*4+1]+=br;}
+  if(g.drumT){const e=t-g.drumT;if(e>1.4)g.drumT=0;else for(let i=0;i<4;i++)for(const off of [0,.6]){
+    const tt=e-off-i*.075;if(tt>0&&tt<.15){const s=Math.sin(PI*tt/.15);P[i*4]+=.95*s;P[i*4+1]+=.5*s;}}}
+  if(g.beckonT){const e=t-g.beckonT;if(e>1.5)g.beckonT=0;else{const c=(1-Math.cos(2*PI*e/.5))/2;P[12]+=.95*c;P[13]+=1.35*c;P[14]+=.9*c;}}
+  if(g.twirl){P[13]+=Math.sin(t*10)*.25;P[14]+=Math.sin(t*10)*.2;}
+  return P;
+}
+function mkProj(g,pitch,roll){
+  const cr=Math.cos(roll),sr=Math.sin(roll),m=g.mirror?-1:1;
+  const R=pt=>{const cp=Math.cos(pt),sp=Math.sin(pt);return(x,y,z)=>{x*=m;const x1=x*cr+z*sr,z1=-x*sr+z*cr;return[x1,y*cp-z1*sp,y*sp+z1*cp];};};
+  const rotv=R(pitch),rotc=R(pitch+(g.bend||0)),W=[0,-36,-6],Wv=rotv(...W);
+  const proj=([a,b,c])=>{const s=F3/(F3-c);return{x:a*s,y:b*s,z:c,s};};
+  // forearm (cuff) bends back at the wrist by g.bend, so it recedes into the screen
+  const ss=Math.sin(g.side||0),cs=Math.cos(g.side||0);
+  // g.side bends the forearm sideways at the wrist (in the screen plane)
+  const cuffv=(x,y,z)=>{const r=rotc(x-W[0],y-W[1],z-W[2]);return[r[0]*cs-r[1]*ss+Wv[0],r[0]*ss+r[1]*cs+Wv[1],r[2]+Wv[2]];};
+  return{p:(x,y,z)=>proj(rotv(x,y,z)),pc:(x,y,z)=>proj(cuffv(x,y,z)),
+         n:(x,y,z)=>{const[a,b,c]=rotv(x,y,z);return{x:a,y:b,z:c};},
+         nc:(x,y,z)=>{const[a,b,c]=rotc(x,y,z);return{x:a*cs-b*ss,y:a*ss+b*cs,z:c};}};
+}
+const PALM2D=(()=>{const pts=[[-20,-40],[20,-40]];const q=(p0,c,p1)=>{for(let k=1;k<=6;k++){const t=k/6,a=(1-t)*(1-t),b=2*(1-t)*t,e=t*t;pts.push([a*p0[0]+b*c[0]+e*p1[0],a*p0[1]+b*c[1]+e*p1[1]]);}};
+  q([20,-40],[27,-18],[25,6]);q([25,6],[0,14],[-25,6]);q([-25,6],[-27,-18],[-20,-40]);pts.pop();return pts;})();
+const BODY=[[-18,-40],[-20.5,-27],[-22,-14],[-22.3,-3],[-20.5,3],[-14,6],[-5,8],[5,8.5],[14,6.5],[20.5,2],[22.5,-6],[22.5,-18],[21,-30],[18.5,-40]];
+function hull(pts){
+  const p=pts.slice().sort((a,b)=>a.x-b.x||a.y-b.y),cr=(o,a,b)=>(a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x);
+  const lo=[],up=[];for(const q of p){while(lo.length>1&&cr(lo[lo.length-2],lo[lo.length-1],q)<=0)lo.pop();lo.push(q);}
+  for(let i=p.length-1;i>=0;i--){const q=p[i];while(up.length>1&&cr(up[up.length-2],up[up.length-1],q)<=0)up.pop();up.push(q);}
+  up.pop();lo.pop();return lo.concat(up);
+}
+function gloveGeo(g,P,pitch,roll){
+  const pr=mkProj(g,pitch,roll),segs=[],tips=[];
+  const add=(a,b,ra,rb,n)=>{const A=pr.p(...a),B=pr.p(...b);segs.push({A,B,ra:ra*A.s,rb:rb*B.s,z:(A.z+B.z)/2,lz:(a[2]+b[2])/2,N:pr.n(...n)});};
+  FING.forEach((F,i)=>{const s=P[i*4+3];let p=[F.bx*.97,F.by-3,-4.5],c=0;
+    for(let j=0;j<3;j++){c+=P[i*4+j];const cc=Math.cos(c),sc=Math.sin(c);
+      const d=[-Math.sin(s)*cc,Math.cos(s)*cc,-sc],n=[-Math.sin(s)*sc,Math.cos(s)*sc,cc];
+      const q=[p[0]+d[0]*F.L[j],p[1]+d[1]*F.L[j],p[2]+d[2]*F.L[j]];add(p,q,F.r[j],j<2?F.r[j+1]:F.r[j]*.9,n);segs[segs.length-1].j=j;p=q;}
+    tips.push(p);});
+  {let p=[19,-14,-7],phi=P[16];
+    for(let j=0;j<2;j++){if(j)phi+=P[17];const a=.35+Math.max(0,phi-1.3)*.6+j*.15,ca=Math.cos(a),sa=Math.sin(a);
+      const d=[Math.cos(phi)*ca,Math.sin(phi)*ca,-sa],n=[Math.cos(phi)*sa,Math.sin(phi)*sa,ca];
+      const q=p.map((v,k)=>v+d[k]*TH.L[j]);add(p,q,TH.r[j],j?TH.r[1]*.88:TH.r[1],n);segs[segs.length-1].j=j;segs[segs.length-1].thumb=true;p=q;}}
+  const back=pr.n(0,0,1),backVisible=back.z>0;
+  const NR=20,ring=(y,rx,rz)=>{const o=[];for(let k=0;k<NR;k++){const a=k/NR*PI*2;o.push(pr.pc(Math.cos(a)*rx,y,-6+Math.sin(a)*rz));}return o;};
+  const near=ring(-36,20,11),far=ring(-108,23.5,12.5),cuffStrips=[];
+  for(let k=0;k<NR;k++){const a=(k+.5)/NR*PI*2,N=pr.nc(Math.cos(a)/20,0,Math.sin(a)/11),m=Math.hypot(N.x,N.y,N.z);
+    if(N.z>-.05)cuffStrips.push({q:[near[k],near[(k+1)%NR],far[(k+1)%NR],far[k]],N:{x:N.x/m,y:N.y/m,z:N.z/m}});}
+  // rounded back of the hand: domed top, softened rim, flowing into knuckles and thumb web
+  const hb=[];
+  for(const[x,y] of BODY){hb.push(pr.p(x*.82,y,0));hb.push(pr.p(x,y,-5.5));hb.push(pr.p(x*.92,y,-12));}
+  for(const sg of segs.slice(0,12).filter((_,k)=>k%3===0)){for(let k=0;k<8;k++){const a=k/8*PI*2;hb.push({x:sg.A.x+Math.cos(a)*sg.ra*.95,y:sg.A.y+Math.sin(a)*sg.ra*.95});}}
+  const t0=segs[12];for(const f of [0,.45]){const x=t0.A.x+(t0.B.x-t0.A.x)*f,y=t0.A.y+(t0.B.y-t0.A.y)*f;for(let k=0;k<8;k++){const a=k/8*PI*2;hb.push({x:x+Math.cos(a)*t0.ra*.9,y:y+Math.sin(a)*t0.ra*.9});}}
+  const body=hull(hb);
+  const tipP=[(tips[2][0]+tips[3][0])/2,(tips[2][1]+tips[3][1])/2,(tips[2][2]+tips[3][2])/2];
+  return{segs,back,backVisible,
+    palmTop:PALM2D.map(p=>pr.p(p[0],p[1],0)),palmBot:PALM2D.map(p=>pr.p(p[0]*.95,p[1]*.97,-9)),
+    creases:[[[-21,-3],[-4,-9],[13,-5]],[[19,-13],[2,-19],[-15,-17]],[[19,-14],[9,-24],[9,-38]]].map(c=>c.map(q=>pr.p(q[0],q[1],-9))),
+    cuffStrips,cuffNear:pr.pc(0,-36,-6),cuffFar:pr.pc(0,-108,-6),body,
+    light:pr.p(-5,-18,2),wrist:pr.p(0,-40,-2),wrist2:pr.p(0,-27,0),
+    knuckles:FING.map(F=>pr.p(F.bx*.95,F.by-4,-.5)),
+    emb:[-1,0,1].map(k=>[pr.p(k*6,-31,-.3),pr.p(k*7.5,-16,0),pr.p(k*9,-4,0)]),
+    tip:pr.p(...tipP),index:pr.p(...tips[3])};
+}
+const lum=N=>{let d=N.x*LIGHT[0]+N.y*LIGHT[1]+N.z*LIGHT[2];if(N.z<0)d=-d*.6;return .7+.3*Math.max(0,d);};
+const col=(b,a=1)=>`rgba(${Math.min(255,Math.round(255*b))},${Math.min(255,Math.round(253*b))},${Math.min(255,Math.round(245*b))},${a})`;
+function smoothPath(pts){const p=new Path2D(),n=pts.length,m=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+  const s=m(pts[n-1],pts[0]);p.moveTo(s.x,s.y);for(let i=0;i<n;i++){const a=pts[i],b=m(a,pts[(i+1)%n]);p.quadraticCurveTo(a.x,a.y,b.x,b.y);}p.closePath();return p;}
+function drawSeg(s,edge){
+  const dx=s.B.x-s.A.x,dy=s.B.y-s.A.y,a=dx*dx+dy*dy<.01?PI/2:Math.atan2(dy,dx);
+  const p=new Path2D();
+  p.moveTo(s.B.x+s.rb*Math.cos(a-PI/2),s.B.y+s.rb*Math.sin(a-PI/2));
+  p.arc(s.B.x,s.B.y,s.rb,a-PI/2,a+PI/2);p.arc(s.A.x,s.A.y,s.ra,a+PI/2,a+PI*1.5);p.closePath();
+  let px=-Math.sin(a),py=Math.cos(a);if(px*LIGHT[0]+py*LIGHT[1]<0){px=-px;py=-py;}
+  const r=(s.ra+s.rb)/2,mx=(s.A.x+s.B.x)/2,my=(s.A.y+s.B.y)/2,b=lum(s.N);
+  const gr=ctx.createLinearGradient(mx+px*r,my+py*r,mx-px*r,my-py*r);
+  gr.addColorStop(0,col(b*.97));gr.addColorStop(.3,col(b*1.03));gr.addColorStop(.75,col(b*.9));gr.addColorStop(1,col(b*.72));
+  ctx.fillStyle=gr;ctx.fill(p);
+  if(edge||s.N.z<.55){ctx.strokeStyle='rgba(95,95,88,.22)';ctx.lineWidth=.8;ctx.stroke(p);}
+}
+function drawGloveShadow(g,pose){
+  const gy=Math.max(L.feltTop+8*u,pose.y+78*u);if(pose.y+80*u<L.feltTop)return;
+  const sg=ctx.createRadialGradient(pose.x+10*u,gy,2*u,pose.x+10*u,gy,40*u);
+  sg.addColorStop(0,'rgba(0,0,0,.16)');sg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=sg;ctx.beginPath();ctx.ellipse(pose.x+10*u,gy,44*u,16*u,0,0,PI*2);ctx.fill();
+}
+const cuffCv=document.createElement('canvas'),cuffCx=cuffCv.getContext('2d');
+function drawCuff(G){
+  const S=Math.ceil(240*L.gs*DPR);if(cuffCv.width!==S){cuffCv.width=cuffCv.height=S;}
+  const c=cuffCx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,S,S);c.setTransform(S/240,0,0,S/240,S/2,S/2);
+  const pts=G.cuffStrips.length?hull(G.cuffStrips.flatMap(st=>st.q)):[];if(pts.length<3)return;
+  const n=G.cuffNear,f=G.cuffFar;let ax=f.x-n.x,ay=f.y-n.y;const al=Math.hypot(ax,ay)||1;ax/=al;ay/=al;
+  let px=-ay,py=ax;if(px*LIGHT[0]+py*LIGHT[1]<0){px=-px;py=-py;}
+  let w=0;for(const q of pts)w=Math.max(w,Math.abs((q.x-n.x)*px+(q.y-n.y)*py));
+  const b=.78+.22*Math.max(0,G.back.z);
+  const cg=c.createLinearGradient(n.x+px*w,n.y+py*w,n.x-px*w,n.y-py*w);
+  cg.addColorStop(0,col(b*.72));cg.addColorStop(.25,col(b*1.04));cg.addColorStop(.45,col(b*.97));cg.addColorStop(.8,col(b*.74));cg.addColorStop(1,col(b*.52));
+  c.fillStyle=cg;c.beginPath();pts.forEach((q,i)=>i?c.lineTo(q.x,q.y):c.moveTo(q.x,q.y));c.closePath();c.fill();
+  c.globalCompositeOperation='destination-in';
+  const fg=c.createLinearGradient(n.x,n.y,f.x,f.y);fg.addColorStop(0,'rgba(0,0,0,1)');fg.addColorStop(.35,'rgba(0,0,0,.9)');fg.addColorStop(.75,'rgba(0,0,0,.3)');fg.addColorStop(1,'rgba(0,0,0,0)');
+  c.fillStyle=fg;c.fillRect(-120,-120,240,240);c.globalCompositeOperation='source-over';
+  ctx.drawImage(cuffCv,-120,-120,240,240);
+}
+function drawGlove(g,pose,part){
+  const G=g.geo;if(!G)return;ctx.save();
+  ctx.translate(pose.x,pose.y);ctx.rotate(pose.rot);ctx.scale(L.gs*(pose.k||1),L.gs*(pose.k||1));
+  ctx.lineJoin='round';ctx.lineCap='round';
+  const order=G.segs.slice().sort((a,b)=>a.z-b.z);
+  const under=G.backVisible?order.filter(s=>(s.j>0||s.thumb)&&s.lz<-9):[],over=order.filter(s=>!under.includes(s));
+  if(part==='fingers'){for(const s of over)drawSeg(s,true);ctx.restore();return;}
+  // cuff: a smooth lit cylinder that fades back into the darkness
+  drawCuff(G);
+  for(const s of under)drawSeg(s,true);
+  // rounded hand body — one smooth shape, no seams where the fingers join
+  const bp=smoothPath(G.body),bk=lum(G.back.z>=0?G.back:{x:-G.back.x,y:-G.back.y,z:-G.back.z});
+  const hg=ctx.createRadialGradient(G.light.x,G.light.y,1,G.light.x+4,G.light.y+8,44);
+  hg.addColorStop(0,col(bk*1.07));hg.addColorStop(.45,col(bk*.99));hg.addColorStop(.8,col(bk*.88));hg.addColorStop(1,col(bk*.76));
+  ctx.fillStyle=hg;ctx.fill(bp);
+  ctx.save();ctx.clip(bp);
+  // blend into the cuff at the wrist
+  const wg=ctx.createLinearGradient(G.wrist.x,G.wrist.y,G.wrist2.x,G.wrist2.y);
+  const cb=lum(G.back.z>=0?G.back:{x:0,y:0,z:1});
+  wg.addColorStop(0,col(cb,.9));wg.addColorStop(1,col(cb,0));ctx.fillStyle=wg;ctx.fillRect(-60,-80,120,120);
+  if(!G.backVisible){ctx.strokeStyle='rgba(135,135,125,.5)';ctx.lineWidth=1.2;
+    for(const[a,b,c] of G.creases){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.quadraticCurveTo(b.x,b.y,c.x,c.y);ctx.stroke();}}
+  if(G.backVisible){
+    for(const k of G.knuckles){const kg=ctx.createRadialGradient(k.x-1.5,k.y-1.5,.5,k.x,k.y,7.5);
+      kg.addColorStop(0,'rgba(255,255,255,.55)');kg.addColorStop(1,'rgba(255,255,255,0)');ctx.fillStyle=kg;ctx.beginPath();ctx.arc(k.x,k.y,8,0,PI*2);ctx.fill();}
+    ctx.strokeStyle='rgba(150,150,140,.45)';ctx.lineWidth=1.1;
+    if(SHOW_STITCH)for(const[a,b,c] of G.emb){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.quadraticCurveTo(b.x,b.y,c.x,c.y);ctx.stroke();}
+  }
+  ctx.restore();
+  if(part!=='base')for(const s of over)drawSeg(s,false);
+  ctx.restore();
+}
+function toScreen(pose,p){const c=Math.cos(pose.rot),s=Math.sin(pose.rot),k=L.gs*(pose.k||1),X=p.x*k,Y=p.y*k;return{x:pose.x+X*c-Y*s,y:pose.y+X*s+Y*c};}
+// where the index fingertip lands (relative to the glove origin) for a given pose
+function indexOffset(g,pose,rot,pitch,roll){const G=gloveGeo(g,POSES[pose],pitch,roll);return toScreen({x:0,y:0,rot},G.index);}
+function goHome(g,dur=.5){
+  const id=++g.task,i=gloves.indexOf(g);g.twirl=false;g.drumT=0;g.beckonT=0;
+  setPose(g,'relaxed',.35);
+  return tween(g,{x:L.home[i].x,y:L.home[i].y,rot:HOMEROT[i],pitch:HOMEPITCH,roll:HOMEROLL[i],bend:0,side:0},dur).then(()=>{if(g.task===id)tween(g,{bob:1},.4);});
+}
+function claim(g){g.task++;g.drumT=0;g.beckonT=0;g.twirl=false;tween(g,{bob:0},.15);return g.task;}
+
+/* ---------- layout ---------- */
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,3);
+  W=window.innerWidth;H=window.innerHeight;
+  cv.width=Math.round(W*DPR);cv.height=Math.round(H*DPR);
+  u=Math.min(W/400,H/760);TOP=Math.max(0,(H-760*u)/2);CX=W/2;
+  L.cw=64*u;L.ch=90*u;L.gs=u*1.15;
+  L.hat={x:CX,y:TOP+62*u};L.feltTop=TOP+320*u;
+  L.home=[{x:CX-108*u,y:TOP+252*u},{x:CX+108*u,y:TOP+252*u}];
+  L.dealerY=TOP+378*u;L.midY=TOP+508*u;L.hiloY=TOP+586*u;L.playerY=TOP+586*u;
+  L.infoY=TOP+28*u;L.spinY=TOP+222*u;L.chipY=TOP+678*u;L.btnY=TOP+712*u;
+  buildBg();
+  motes=[];for(let i=0;i<46;i++)motes.push({x:rnd()*W,y:rnd()*L.feltTop,s:.6+rnd()*1.6,p:rnd()*7,v:3+rnd()*8});
+  if(!busy)gloves.forEach((g,i)=>{g.x=L.home[i].x;g.y=L.home[i].y;g.rot=HOMEROT[i];g.pitch=HOMEPITCH;g.roll=HOMEROLL[i];});
+  relayoutAll(true);
+}
+function rowPos(i,count,cx,cy,avail){const off=Math.min(L.cw*.5,(avail-L.cw)/Math.max(1,count-1));return{x:cx-(count-1)*off/2+i*off,y:cy,rot:0};}
+function handCX(k){const n=hands.length,sp=Math.min(W/n,175*u);return CX+(k-(n-1)/2)*sp;}
+function handLift(k){return(state==='play'&&k===active&&hands.length>1)?-12*u:0;}
+function slotFor(hand,i){
+  if(hand===dealer)return rowPos(i,hand.cards.length,CX,L.dealerY,W*.9);
+  // up card centred on the felt; the spinning card floats up between the hands in the dark
+  if(hand===hiloHand)return i===0?{x:CX,y:L.hiloY,rot:0}:{x:CX,y:L.spinY,rot:0};
+  const n=hands.length,k=hands.indexOf(hand),sp=Math.min(W/n,175*u);
+  return rowPos(i,hand.cards.length,handCX(k),L.playerY+handLift(k),n===1?W*.9:sp*.94);
+}
+function relayoutHand(hand,instant,skip){
+  hand.cards.forEach((c,i)=>{if(c.held||c.inFlight||c===skip)return;const p=slotFor(hand,i);
+    if(instant){c.x=p.x;c.y=p.y;c.rot=p.rot;}else tween(c,{x:p.x,y:p.y,rot:p.rot},.22);});
+}
+function relayoutAll(instant){relayoutHand(dealer,instant);hands.forEach(h=>relayoutHand(h,instant));relayoutHand(hiloHand,instant);}
+const tableCards=()=>[...dealer.cards,...hands.flatMap(h=>h.cards),...hiloHand.cards];
+
+/* ---------- stage + felt (static) ---------- */
+function arcText(b,text,cx,cy,r,font,color,sp){
+  b.font=font;b.fillStyle=color;b.textAlign='center';b.textBaseline='middle';
+  const ws=[...text].map(ch=>b.measureText(ch).width+sp);const total=ws.reduce((a,c)=>a+c,0);
+  let off=0;const a0=PI/2+total/2/r;
+  [...text].forEach((ch,i)=>{const a=a0-(off+ws[i]/2)/r;off+=ws[i];
+    b.save();b.translate(cx+r*Math.cos(a),cy+r*Math.sin(a));b.rotate(a-PI/2);b.fillText(ch,0,0);b.restore();});
+}
+function buildBg(){
+  bgCanvas=document.createElement('canvas');bgCanvas.width=cv.width;bgCanvas.height=cv.height;
+  const b=bgCanvas.getContext('2d');b.setTransform(DPR,0,0,DPR,0,0);
+  // the void
+  const v=b.createRadialGradient(CX,TOP+160*u,10*u,CX,TOP+160*u,Math.max(W,H)*.75);
+  v.addColorStop(0,'#2b1d42');v.addColorStop(.35,'#130d1f');v.addColorStop(1,'#030205');
+  b.fillStyle=v;b.fillRect(0,0,W,H);
+  // spotlight cone
+  const ft=L.feltTop;
+  const sg=b.createLinearGradient(0,0,0,ft+40*u);sg.addColorStop(0,'rgba(255,240,210,.10)');sg.addColorStop(1,'rgba(255,240,210,.02)');
+  b.fillStyle=sg;b.beginPath();b.moveTo(CX-40*u,0);b.lineTo(CX+40*u,0);b.lineTo(CX+200*u,ft+40*u);b.lineTo(CX-200*u,ft+40*u);b.closePath();b.fill();
+  // felt: table seen from the player's seat
+  const tw=Math.min(W*.47,175*u);
+  b.save();b.beginPath();b.moveTo(CX-tw,ft);b.lineTo(CX+tw,ft);b.lineTo(CX+tw+190*u,H);b.lineTo(CX-tw-190*u,H);b.closePath();b.clip();
+  const g=b.createRadialGradient(CX,TOP+500*u,30*u,CX,TOP+500*u,Math.max(W,H)*.75);
+  g.addColorStop(0,'#22914f');g.addColorStop(.5,'#126b3c');g.addColorStop(1,'#05301a');
+  b.fillStyle=g;b.fillRect(0,ft,W,H-ft);
+  b.globalAlpha=.07;for(let i=0;i<W*(H-ft)/55;i++){b.fillStyle=Math.random()<.5?'#000':'#fff';b.fillRect(Math.random()*W,ft+Math.random()*(H-ft),1,1);}b.globalAlpha=1;
+  const fade=b.createLinearGradient(0,ft,0,ft+70*u);fade.addColorStop(0,'rgba(0,0,0,.6)');fade.addColorStop(1,'rgba(0,0,0,0)');b.fillStyle=fade;b.fillRect(0,ft,W,70*u);
+  const ac={x:CX,y:TOP+248*u};
+  b.strokeStyle='rgba(232,196,104,.5)';b.lineWidth=1.5*u;
+  for(const r of [196,248]){b.beginPath();b.arc(ac.x,ac.y,r*u,PI/2-.62,PI/2+.62);b.stroke();}
+  arcText(b,'BLACKJACK PAYS 3 TO 2',ac.x,ac.y,230*u,`bold ${15*u}px Georgia,serif`,'rgba(240,206,120,.85)',1.6*u);
+  arcText(b,'DEALER STANDS ON ALL 17s',ac.x,ac.y,210*u,`${10*u}px Georgia,serif`,'rgba(240,206,120,.6)',1.3*u);
+  b.strokeStyle='rgba(232,196,104,.22)';b.lineWidth=1.2*u;b.beginPath();b.ellipse(CX,L.playerY,150*u,62*u,0,0,PI*2);b.stroke();
+  b.restore();
+  // brass-trimmed dealer edge
+  const eg=b.createLinearGradient(0,ft-5*u,0,ft+4*u);eg.addColorStop(0,'#f6dc8e');eg.addColorStop(.5,'#b8862c');eg.addColorStop(1,'#5a3d0c');
+  b.fillStyle=eg;b.fillRect(CX-tw,ft-1*u,tw*2,2*u);
+  const vg=b.createRadialGradient(CX,H*.55,Math.min(W,H)*.4,CX,H*.55,Math.max(W,H)*.85);
+  vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(0,0,0,.55)');b.fillStyle=vg;b.fillRect(0,0,W,H);
+}
+
+/* ---------- living stage: motes, hat ---------- */
+function drawMotes(dt){
+  ctx.save();ctx.globalCompositeOperation='lighter';
+  for(const m of motes){m.y-=m.v*u*dt;m.x+=Math.sin(T*.5+m.p)*4*u*dt;if(m.y<-4)m.y=L.feltTop;
+    const a=.25+.25*Math.sin(T*2+m.p);ctx.fillStyle=`rgba(255,230,180,${a})`;ctx.beginPath();ctx.arc(m.x,m.y,m.s*u,0,PI*2);ctx.fill();}
+  ctx.restore();
+}
+const HAT={dx:0,dy:0,tilt:0,lift:0,fwd:0}; // the invisible head under the hat
+function look(dir,down){tween(HAT,{dx:dir*9*u,dy:(down||0)*u,tilt:dir*.09},.3);}
+function lookBack(){tween(HAT,{dx:0,dy:0,tilt:0},.5);}
+function hatPos(){return{x:L.hat.x+HAT.dx,y:L.hat.y+Math.sin(T*1.5)*2.5*u+HAT.dy-HAT.lift};}
+function drawHat(){
+  const{x,y}=hatPos(),s=u,k=1-.32*HAT.fwd,yt=y+28*s-68*s*k;ctx.save();ctx.translate(x,y+28*s);ctx.rotate(HAT.tilt);ctx.translate(-x,-y-28*s);
+  // magic glow
+  const gl=ctx.createRadialGradient(x,y+34*s,4*s,x,y+34*s,90*s);
+  gl.addColorStop(0,`rgba(190,140,255,${.35+.1*Math.sin(T*2)})`);gl.addColorStop(1,'rgba(190,140,255,0)');
+  ctx.fillStyle=gl;ctx.beginPath();ctx.ellipse(x,y+34*s,95*s,40*s,0,0,PI*2);ctx.fill();
+  const bg=ctx.createLinearGradient(x-60*s,0,x+60*s,0);bg.addColorStop(0,'#0d0d0d');bg.addColorStop(.42,'#3d3d3d');bg.addColorStop(1,'#080808');
+  ctx.fillStyle=bg;ctx.beginPath();ctx.ellipse(x,y+28*s,58*s,13*s,0,0,PI*2);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.2)';ctx.lineWidth=1*s;ctx.beginPath();ctx.ellipse(x,y+28*s,58*s,13*s,0,.15,PI-.15);ctx.stroke();
+  const cg=ctx.createLinearGradient(x-34*s,0,x+34*s,0);
+  cg.addColorStop(0,'#0b0b0b');cg.addColorStop(.28,'#4b4b4b');cg.addColorStop(.4,'#262626');cg.addColorStop(1,'#040404');
+  ctx.fillStyle=cg;ctx.beginPath();ctx.moveTo(x-34*s,yt);ctx.lineTo(x+34*s,yt);ctx.lineTo(x+31*s,y+28*s);
+  ctx.ellipse(x,y+28*s,31*s,7*s,0,0,PI);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#9e141c';ctx.beginPath();ctx.ellipse(x,y+28*s-18*s*k,32.2*s,7*s,0,PI,0,true);ctx.lineTo(x+31.4*s,y+24*s);
+  ctx.ellipse(x,y+24*s,31.4*s,7*s,0,0,PI);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#e9c46a';ctx.font=`bold ${7.5*s}px Georgia,serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('TOP  HAT',x,y+28*s-7*s*k);
+  const tg=ctx.createLinearGradient(x-34*s,0,x+34*s,0);tg.addColorStop(0,'#1a1a1a');tg.addColorStop(.35,'#3a3a3a');tg.addColorStop(1,'#111');
+  ctx.fillStyle=tg;ctx.beginPath();ctx.ellipse(x,yt,34*s,(8+10*HAT.fwd)*s,0,0,PI*2);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.15)';ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------- cards ---------- */
+const PIPS={
+  2:[[0,-1],[0,1]],3:[[0,-1],[0,0],[0,1]],4:[[-1,-1],[1,-1],[-1,1],[1,1]],
+  5:[[-1,-1],[1,-1],[0,0],[-1,1],[1,1]],6:[[-1,-1],[1,-1],[-1,0],[1,0],[-1,1],[1,1]],
+  7:[[-1,-1],[1,-1],[0,-.5],[-1,0],[1,0],[-1,1],[1,1]],
+  8:[[-1,-1],[1,-1],[0,-.5],[-1,0],[1,0],[0,.5],[-1,1],[1,1]],
+  9:[[-1,-1],[1,-1],[-1,-1/3],[1,-1/3],[0,0],[-1,1/3],[1,1/3],[-1,1],[1,1]],
+  10:[[-1,-1],[1,-1],[0,-2/3],[-1,-1/3],[1,-1/3],[-1,1/3],[1,1/3],[0,2/3],[-1,1],[1,1]]
+};
+function drawFace(c,w,h,s){
+  const red=c.s==='♥'||c.s==='♦',col=red?'#c8102e':'#151515',R=RANKS[c.r],k=u*s;
+  ctx.fillStyle=col;ctx.textAlign='center';ctx.textBaseline='middle';
+  const corner=()=>{const lx=-w/2+9*k,ly=-h/2+11*k;
+    ctx.font=`bold ${(R==='10'?13:15)*k}px Georgia,serif`;ctx.fillText(R,lx,ly);
+    ctx.font=`${12*k}px serif`;ctx.fillText(c.s,lx,ly+13*k);};
+  corner();ctx.save();ctx.rotate(PI);corner();ctx.restore();
+  if(c.r>=10){
+    const bx=-w/2+17*k,by=-h/2+13*k,bw=w-34*k,bh=h-26*k;
+    rr(ctx,bx,by,bw,bh,3*k);ctx.fillStyle='#f8ecc4';ctx.fill();ctx.strokeStyle=col;ctx.lineWidth=1*k;ctx.stroke();
+    ctx.fillStyle=col;ctx.font=`bold ${26*k}px Georgia,serif`;ctx.fillText(R,0,-8*k);
+    ctx.font=`${16*k}px serif`;ctx.fillText(c.s,0,16*k);
+  }else if(c.r===0){ctx.font=`${38*k}px serif`;ctx.fillText(c.s,0,2*k);}
+  else{ctx.font=`${14*k}px serif`;
+    for(const[px,py] of PIPS[c.r+1]){ctx.save();ctx.translate(px*12*k,py*27*k);if(py>0)ctx.rotate(PI);ctx.fillText(c.s,0,0);ctx.restore();}}
+}
+function drawBack(w,h,s){
+  const k=u*s,m=4*k;rr(ctx,-w/2+m,-h/2+m,w-2*m,h-2*m,3*k);ctx.fillStyle='#5b1a7a';ctx.fill();
+  ctx.save();ctx.clip();ctx.strokeStyle='rgba(235,200,255,.28)';ctx.lineWidth=1*k;const st=6*k;
+  for(let x=-w/2-h;x<w/2;x+=st){ctx.beginPath();ctx.moveTo(x,-h/2);ctx.lineTo(x+h,h/2);ctx.moveTo(x+h,-h/2);ctx.lineTo(x,h/2);ctx.stroke();}
+  ctx.restore();
+  ctx.strokeStyle='#e9c46a';ctx.lineWidth=1.4*k;ctx.beginPath();ctx.ellipse(0,0,13*k,19*k,0,0,PI*2);ctx.stroke();
+  ctx.fillStyle='#5b1a7a';ctx.fill();
+  ctx.fillStyle='#e9c46a';ctx.fillRect(-5*k,-9*k,10*k,11*k);ctx.fillRect(-9*k,2*k,18*k,2.5*k);
+}
+function drawCard(c){
+  if(c.alpha<=.01)return;
+  const s=c.scale,w=L.cw*s,h=L.ch*s,cs=Math.cos(c.flip*PI),sx=Math.abs(cs),face=cs<0,lf=c.lift||0;
+  ctx.save();ctx.globalAlpha=c.alpha;ctx.translate(c.x,c.y-lf*6*u);ctx.rotate(c.rot);ctx.scale(Math.max(sx,.04)*(1+lf*.08),1+lf*.08);
+  ctx.shadowColor=`rgba(0,0,0,${.35-lf*.12})`;ctx.shadowBlur=(5+lf*14)*u;ctx.shadowOffsetY=(2+lf*16)*u;ctx.shadowOffsetX=lf*8*u;
+  rr(ctx,-w/2,-h/2,w,h,5*u*s);ctx.fillStyle=face?'#fffef8':'#f6f3ea';ctx.fill();
+  ctx.shadowColor='transparent';ctx.strokeStyle='rgba(0,0,0,.25)';ctx.lineWidth=.8;ctx.stroke();
+  face?drawFace(c,w,h,s):drawBack(w,h,s);
+  if(c.glow){ctx.strokeStyle=`rgba(255,215,106,${c.glow})`;ctx.lineWidth=3*u;rr(ctx,-w/2-2*u,-h/2-2*u,w+4*u,h+4*u,7*u);ctx.stroke();}
+  ctx.restore();
+}
+
+/* ---------- particles: sparkles + coins ---------- */
+function spark(x,y,vx,vy,life,size,col){if(particles.length<500)particles.push({k:'s',x,y,vx,vy,life,t:0,size,col});}
+function sparkBurst(x,y,n,col='255,225,150'){for(let i=0;i<n;i++){const a=rnd()*PI*2,v=(40+rnd()*140)*u;spark(x,y,Math.cos(a)*v,Math.sin(a)*v,.5+rnd()*.5,(2+rnd()*3)*u,col);}}
+function coins(x,y,n){for(let i=0;i<n;i++)particles.push({k:'c',x,y,vx:(rnd()-.5)*520*u,vy:-(260+rnd()*420)*u,life:1.4,t:0,spin:rnd()*6,vs:8+rnd()*10});for(let i=0;i<6;i++)setTimeout(SFX.coin,i*60);}
+function star(x,y,r){ctx.beginPath();ctx.moveTo(x,y-r);ctx.lineTo(x+r*.22,y-r*.22);ctx.lineTo(x+r,y);ctx.lineTo(x+r*.22,y+r*.22);ctx.lineTo(x,y+r);ctx.lineTo(x-r*.22,y+r*.22);ctx.lineTo(x-r,y);ctx.lineTo(x-r*.22,y-r*.22);ctx.closePath();ctx.fill();}
+function updParticles(dt){
+  particles=particles.filter(p=>(p.t+=dt)<p.life);
+  for(const p of particles){
+    if(p.k==='c'){p.vy+=950*u*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.spin+=p.vs*dt;
+      ctx.save();ctx.globalAlpha=Math.min(1,(p.life-p.t)*2);ctx.translate(p.x,p.y);
+      ctx.fillStyle='#f5c542';ctx.strokeStyle='#a8781a';ctx.lineWidth=1*u;
+      ctx.beginPath();ctx.ellipse(0,0,Math.max(.5,7*u*Math.abs(Math.cos(p.spin))),7*u,0,0,PI*2);ctx.fill();ctx.stroke();ctx.restore();}
+  }
+  ctx.save();ctx.globalCompositeOperation='lighter';
+  for(const p of particles){if(p.k!=='s')continue;
+    p.vx*=.96;p.vy*=.96;p.vy+=20*u*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;const a=1-p.t/p.life;
+    ctx.fillStyle=`rgba(${p.col},${a})`;star(p.x,p.y,p.size*(.6+.4*Math.sin(p.t*20)));}
+  ctx.restore();
+}
+
+/* ---------- HUD ---------- */
+function pill(x,y,text,color){
+  ctx.font=`bold ${12.5*u}px -apple-system,Helvetica,Arial,sans-serif`;
+  const w=ctx.measureText(text).width+16*u,h=20*u;
+  ctx.fillStyle='rgba(0,0,0,.55)';rr(ctx,x-w/2,y-h/2,w,h,h/2);ctx.fill();
+  if(color){ctx.strokeStyle=color;ctx.lineWidth=1.4*u;ctx.stroke();}
+  ctx.fillStyle=color||'#fff';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(text,x,y+.5*u);
+}
+function totalText(cards){
+  const vis=cards.filter(c=>faceUp(c)&&!c.held&&!c.inFlight);if(!vis.length)return null;
+  const{t,soft}=handTotal(vis);return soft&&t<21?`${t-10} / ${t}`:`${t}`;
+}
+const RES={bj:['BLACKJACK','#ffd76a'],win:['WIN','#7dffa8'],push:['PUSH','#e0e0e0'],lose:['LOSE','#ff8a8a'],bust:['BUST','#ff8a8a']};
+function drawPills(){
+  if(dealer.cards.length){const t=totalText(dealer.cards);if(t)pill(CX,L.dealerY+L.ch/2+15*u,'DEALER  '+t);}
+  hands.forEach((h,k)=>{
+    let t=totalText(h.cards);if(!t)return;let col=null;
+    if(h.result){t+='  ·  '+RES[h.result][0];col=RES[h.result][1];}
+    else if(handTotal(h.cards).t>21&&!h.cards.some(c=>c.inFlight)){t+='  ·  BUST';col='#ff8a8a';}
+    else if(state==='play'&&k===active&&hands.length>1)col='#ffd76a';
+    pill(handCX(k),L.playerY+handLift(k)+L.ch/2+15*u,t,col);
+  });
+}
+function drawHUD(){
+  ctx.textBaseline='middle';const lx=CX-Math.min(W/2-14*u,185*u),rx=CX+Math.min(W/2-14*u,185*u);
+  ctx.font=`600 ${10*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.6)';
+  ctx.textAlign='left';ctx.fillText('CREDITS',lx,L.infoY-9*u);
+  const isPot=state==='offer'||state==='hilo';
+  ctx.textAlign='right';ctx.fillText(isPot?'POT':'BET',rx,L.infoY-9*u);
+  ctx.font=`bold ${19*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='#fff';
+  ctx.textAlign='left';ctx.fillText(fmt(credits),lx,L.infoY+9*u);
+  const bv=state==='bet'?bet:isPot?pot:hands.reduce((s,h)=>s+h.bet,0);
+  ctx.fillStyle=isPot?'#ffd76a':'#fff';ctx.textAlign='right';ctx.fillText(fmt(bv),rx,L.infoY+9*u);
+  ctx.textAlign='center';
+  if(state==='hilo'){
+    ctx.font=`bold ${22*u}px Georgia,serif`;ctx.fillStyle='#f0ce78';ctx.fillText('DOUBLE OR NOTHING',CX,TOP+362*u);
+    ctx.font=`bold ${34*u}px Georgia,serif`;ctx.fillStyle='#fff';ctx.fillText(fmt(pot),CX,TOP+400*u);
+    ctx.font=`${12*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.7)';
+    ctx.fillText(streak?`${streak} in a row  ·  next win pays ${fmt(pot*2)}`:`a right guess pays ${fmt(pot*2)}`,CX,TOP+430*u);
+    const sp=hiloHand.cards[1];
+    ctx.fillText(sp&&sp.spinning?'Stop the spinning card: HIGHER or LOWER?':'Ace high · ties push',CX,L.hiloY+68*u);
+  }
+  if(state==='offer'){
+    ctx.font=`${13*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.8)';
+    if(!banner)ctx.fillText('Collect it — or risk it all on High / Low?',CX,L.midY);
+  }
+  if(state==='bet'&&!busy&&bet===0){
+    ctx.font=`${13*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.7)';
+    ctx.fillText('Tap chips to place your bet',CX,L.playerY);
+  }
+}
+function showBanner(text,sub,color,dur=1.5,y){banner={text,sub,color,dur,t0:now,y};}
+function drawBanner(){
+  if(!banner)return;const age=(now-banner.t0)/1000;if(age>banner.dur){banner=null;return;}
+  const sc=age<.35?easeOutBack(age/.35):1,al=age>banner.dur-.3?Math.max(0,(banner.dur-age)/.3):1;
+  const y=banner.y!=null?banner.y:(state==='hilo'?TOP+400*u:L.midY);
+  ctx.save();ctx.globalAlpha=al;ctx.translate(CX,y);ctx.scale(sc,sc);
+  ctx.font=`bold ${38*u}px Georgia,serif`;const tw=ctx.measureText(banner.text).width;
+  const bw=Math.max(tw+44*u,170*u),bh=banner.sub?82*u:58*u;
+  ctx.fillStyle='rgba(0,0,0,.6)';rr(ctx,-bw/2,-29*u,bw,bh,14*u);ctx.fill();
+  ctx.strokeStyle=banner.color;ctx.globalAlpha=al*.6;ctx.lineWidth=1.5*u;ctx.stroke();ctx.globalAlpha=al;
+  ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineJoin='round';
+  ctx.strokeStyle='rgba(0,0,0,.7)';ctx.lineWidth=5*u;ctx.strokeText(banner.text,0,0);
+  ctx.fillStyle=banner.color;ctx.fillText(banner.text,0,0);
+  if(banner.sub){ctx.font=`600 ${17*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='#fff';ctx.fillText(banner.sub,0,34*u);}
+  ctx.restore();
+}
+
+/* ---------- buttons ---------- */
+const BCOL={gold:['#ffe39a','#c9962f','#2b1a00'],red:['#e45a62','#8e1820','#fff'],green:['#55c983','#1b6b3c','#fff'],dark:['#5a5a5a','#1c1c1c','#fff']};
+const CHIPS=[[5,'#d23b3b'],[25,'#2e9b57'],[100,'#222'],[500,'#7a3fb0']];
+function run(fn){if(busy)return;busy=true;gloves.forEach(g=>g.task++);laced=false;tween(HAT,{lift:0,tilt:0,dx:0,dy:0,fwd:0},.25);fn().catch(e=>{console.error(e);busy=false;});}
+function buildButtons(){
+  const B=[];if(busy)return B;
+  const row=(defs,y=L.btnY,h=46*u)=>{defs=defs.filter(Boolean);const n=defs.length,gap=10*u,tw=Math.min(W*.94,380*u),bw=(tw-gap*(n-1))/n;
+    defs.forEach((d,i)=>B.push(Object.assign({x:CX-tw/2+i*(bw+gap),y,w:bw,h,on:true},d)));};
+  if(state==='bet'){
+    CHIPS.forEach(([v,col],i)=>{const cx=CX+(i-1.5)*74*u,r=25*u;
+      B.push({chip:col,label:String(v),x:cx-r,y:L.chipY-r,w:2*r,h:2*r,on:credits>=v,act:()=>{credits-=v;bet+=v;SFX.chip();save();}});});
+    if(credits+bet<5)row([{label:'REFILL 1,000 CREDITS',color:'green',act:()=>{credits+=1000;save();SFX.win();}}]);
+    else row([
+      {label:'CLEAR',color:'dark',on:bet>0,act:()=>{credits+=bet;bet=0;save();}},
+      bet===0&&lastBet>0?{label:'REBET '+fmt(lastBet),color:'dark',on:credits>=lastBet,act:()=>{credits-=lastBet;bet=lastBet;SFX.chip();save();}}:null,
+      {label:'DEAL',color:'gold',on:bet>0,act:()=>run(startRound)}]);
+  }else if(state==='play'){
+    const h=hands[active];if(!h)return B;
+    const two=h.cards.length===2,canDbl=two&&credits>=h.bet,
+      canSplit=two&&bjVal(h.cards[0].r)===bjVal(h.cards[1].r)&&hands.length<4&&credits>=h.bet;
+    row([{label:'HIT',color:'gold',act:()=>run(doHit)},{label:'STAND',color:'red',act:()=>run(advance)},
+      {label:'DOUBLE',color:'dark',on:canDbl,act:()=>run(doDouble)},{label:'SPLIT',color:'dark',on:canSplit,act:()=>run(doSplit)}],L.btnY-8*u,54*u);
+  }else if(state==='offer'){
+    row([{label:'COLLECT '+fmt(pot),color:'green',act:()=>run(collect)},{label:'DOUBLE OR NOTHING',color:'gold',act:()=>run(startHilo)}],L.btnY-8*u,54*u);
+  }else if(state==='hilo'){
+    row([{label:'▼ LOWER',color:'red',act:()=>run(()=>guess(-1))},{label:'COLLECT',color:'green',act:()=>run(collect)},{label:'▲ HIGHER',color:'gold',act:()=>run(()=>guess(1))}],L.btnY-8*u,54*u);
+  }
+  return B;
+}
+function drawChip(cx,cy,r,col,label){
+  ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.arc(cx+1.5*u,cy+3*u,r,0,PI*2);ctx.fill();
+  ctx.fillStyle=col;ctx.beginPath();ctx.arc(cx,cy,r,0,PI*2);ctx.fill();
+  ctx.fillStyle='#fff';for(let i=0;i<6;i++){ctx.save();ctx.translate(cx,cy);ctx.rotate(i*PI/3);ctx.fillRect(-3.5*u,-r,7*u,7*u);ctx.restore();}
+  ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=1.5*u;ctx.setLineDash([3*u,3*u]);ctx.beginPath();ctx.arc(cx,cy,r*.68,0,PI*2);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#fff';ctx.font=`bold ${14*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,cx,cy+.5*u);
+}
+function drawButtons(){
+  for(const b of buttons){
+    ctx.save();if(!b.on)ctx.globalAlpha=.32;
+    if(pressed&&pressed.label===b.label&&now-pressed.t<130)ctx.translate(0,2*u);
+    if(b.chip)drawChip(b.x+b.w/2,b.y+b.h/2,b.w/2,b.chip,b.label);
+    else{
+      const[c1,c2,tc]=BCOL[b.color];const g=ctx.createLinearGradient(0,b.y,0,b.y+b.h);g.addColorStop(0,c1);g.addColorStop(1,c2);
+      ctx.fillStyle='rgba(0,0,0,.35)';rr(ctx,b.x,b.y+3*u,b.w,b.h,12*u);ctx.fill();
+      ctx.fillStyle=g;rr(ctx,b.x,b.y,b.w,b.h,12*u);ctx.fill();
+      ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1*u;ctx.stroke();
+      let fs=16*u;ctx.font=`800 ${fs}px -apple-system,Helvetica,Arial,sans-serif`;const tw=ctx.measureText(b.label).width;
+      if(tw>b.w-14*u){fs*=(b.w-14*u)/tw;ctx.font=`800 ${fs}px -apple-system,Helvetica,Arial,sans-serif`;}
+      ctx.fillStyle=tc;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(b.label,b.x+b.w/2,b.y+b.h/2+1*u);
+    }
+    ctx.restore();
+  }
+}
+
+/* ==================================================================
+   CHOREOGRAPHY
+   ================================================================== */
+async function dealTo(hand,up,gi,src=shoe){
+  const g=gloves[gi];claim(g);const side=gi?1:-1,hr=HOMEROLL[gi];
+  setPose(g,'open',.15);
+  await tween(g,{x:L.home[gi].x-side*26*u,y:L.home[gi].y-14*u,rot:HOMEROT[gi],pitch:.75,roll:hr},.16);
+  {const t=slotFor(hand,hand.cards.length);look(Math.max(-1,Math.min(1,(t.x-CX)/(120*u))),t.y>L.midY?9:4);}
+  // conjure: a quick wrist flourish and a card appears between the fingers
+  tween(g,{roll:hr-side*1.1},.14).then(()=>tween(g,{roll:hr},.16));
+  await wait(130);
+  const c=makeCard(src.pop());c.scale=.3;c.alpha=0;c.held=true;g.holding=c;
+  c.x=g.tipS.x;c.y=g.tipS.y;tween(c,{alpha:1},.12);
+  hand.cards.push(c);relayoutHand(hand,false,c);
+  sparkBurst(g.tipS.x,g.tipS.y,9,'210,170,255');SFX.flip();
+  setPose(g,'pinch',.12);tween(c,{scale:1},.28,easeOut);
+  await wait(140);
+  const p=slotFor(hand,hand.cards.length-1);
+  const dx=p.x-g.x,dy=p.y-g.y,dist=Math.hypot(dx,dy),aim=Math.atan2(dy,dx)-PI/2;
+  // wind-up: cock the wrist back and lift the fingers
+  await tween(g,{rot:aim+side*.7,pitch:.3,roll:hr+side*.45,y:g.y-10*u},.18,easeOut);
+  // flick!
+  const fl=tween(g,{rot:aim-side*.3,pitch:1.3,roll:hr-side*.35,y:g.y+6*u},.13,easeIn);
+  await wait(60);
+  setPose(g,'flick',.08,easeOut);
+  g.holding=null;c.held=false;c.inFlight=true;c.trail=true;SFX.swish();
+  const dur=.3+dist/(1400*u),spin=(rnd()<.5?-1:1)*PI*2*(dist>200*u?1.5:1),jit=(rnd()-.5)*.05;
+  tween(c,{lift:1},dur*.45,easeOut).then(()=>tween(c,{lift:0},dur*.55,easeIn));
+  if(up)wait(dur*350).then(()=>{SFX.flip();tween(c,{flip:1},dur*.55);});
+  await tween(c,{x:p.x,y:p.y,rot:p.rot+spin+jit},dur,easeOut,Math.min(60*u,dist*.22));
+  c.rot=p.rot+jit;c.inFlight=false;c.trail=false;c.lift=0;if(up)c.flip=1;SFX.thwap();
+  await fl;goHome(g);lookBack();
+  relayoutHand(hand,false);
+  return c;
+}
+// A finger-snap and the dealer's hole card turns over by itself.
+async function revealHole(){
+  const h=dealer.cards[1];if(!h||faceUp(h))return;
+  const g=gloves[0];claim(g);
+  setPose(g,'snapPrep',.25);
+  await tween(g,{x:h.x-40*u,y:h.y-92*u,rot:.2,pitch:.5,roll:-.9},.3);
+  await wait(120);
+  setPose(g,'snapDone',.05,easeIn);tween(g,{roll:-.3},.08);SFX.snap();sparkBurst(g.tipS.x,g.tipS.y,10);
+  await wait(80);sparkBurst(h.x,h.y,18,'210,170,255');SFX.flip();
+  await tween(h,{flip:1,lift:.6},.3);tween(h,{lift:0},.15);
+  await wait(150);goHome(g);
+}
+// Forearm pivots on its elbow: lean a>0 tips the fingers to screen-right.
+// Left glove uses rot PI+a, right glove -PI+a, so the two hands always turn in mirror image.
+function arm(g,elbow,a,len){g.x=elbow.x+Math.sin(a)*len;g.y=elbow.y-Math.cos(a)*len;g.rot=(g===gloves[0]?PI:-PI)+a;}
+function toArm(g,elbow,a,len,extra,dur){return tween(g,Object.assign({x:elbow.x+Math.sin(a)*len,y:elbow.y-Math.cos(a)*len,rot:(g===gloves[0]?PI:-PI)+a},extra),dur);}
+// keep the wrists at their resting height: place the elbow so the wrist lands there
+function wristOff(g,pose,rot,pitch,roll,bend,side=0){const b=g.bend,sd=g.side;g.bend=bend;g.side=side;const G=gloveGeo(g,POSES[pose],pitch,roll);g.bend=b;g.side=sd;return toScreen({x:0,y:0,rot},G.cuffNear);}
+function homeWristY(i){return L.home[i].y+wristOff(gloves[i],'relaxed',HOMEROT[i],HOMEPITCH,HOMEROLL[i],0).y;}
+function elbowAt(g,i,wx,pose,pitch,roll,bend,len,side=0){const o=wristOff(g,pose,(i?-PI:PI),pitch,roll,bend,side);return{x:wx-o.x,y:homeWristY(i)-o.y+len};}
+async function wave(){
+  const[A,B]=gloves;claim(A);claim(B);setPose(A,'open',.25);setPose(B,'open',.25);
+  const len=76*u,eA=elbowAt(A,0,L.home[0].x,'open',.25,-2.5,WBEND,len),eB=elbowAt(B,1,L.home[1].x,'open',.25,2.5,WBEND,len);
+  SFX.shimmer();
+  await Promise.all([toArm(A,eA,.15,len,{pitch:.25,roll:-2.5,bend:WBEND},.32),toArm(B,eB,-.15,len,{pitch:.25,roll:2.5,bend:WBEND},.32)]);
+  let cur=.15;
+  for(let i=0;i<4;i++){const from=cur,to=i%2?.15:-.3;cur=to;
+    await drive(e=>{const a=from+(to-from)*e;arm(A,eA,a,len);arm(B,eB,-a,len);},.2);}
+  gloves.forEach(g=>{sparkBurst(g.tipS.x,g.tipS.y,6);goHome(g);});
+}
+// Natural clap: forearms rise from invisible elbows below and outside; the left hand
+// stands upright (fingers up, palm facing right) and the right hand comes at the
+// screen (fingers toward the viewer) and strikes across the left palm.
+let CLAP={aRot:PI+.12,aPitch:.3,aRoll:1.45,bRot:-PI+.35,bPitch:1.25,bRoll:-1.85,gap:30,heel:-16};
+async function clap(n){
+  const[A,B]=gloves;claim(A);claim(B);
+  setPose(A,'cup',.2);setPose(B,'cup',.2);
+  const C=CLAP,wy=homeWristY(0)-4*u;
+  // left hand upright, wrist at rest height, a little left of centre
+  const oA=wristOff(A,'cup',C.aRot,C.aPitch,C.aRoll,0,CSIDE);
+  const ax=CX-14*u-oA.x,ay=wy-oA.y;
+  // right hand: fingertips land in the middle of the left palm
+  const palm=toScreen({x:ax,y:ay,rot:C.aRot},gloveGeo(A,POSES.cup,C.aPitch,C.aRoll).light);
+  const tB=tipOffset(B,'cup',C.bRot,C.bPitch,C.bRoll);
+  // heel of the right-side hand level with the heel of the upright hand
+  const oB=wristOff(B,'cup',C.bRot,C.bPitch,C.bRoll,0,-CSIDE);
+  const bx=palm.x-tB.x-10*u,by=wy-oB.y+C.heel*u;
+  // both hands swing in to meet in the middle, then bounce apart
+  const g=C.gap*u;
+  // turn up through the inside (thumbs toward each other): left hand counter-clockwise,
+  // right hand clockwise; goHome then unwinds the same way back down.
+  const rA=C.aRot-2*PI,rB=C.bRot+2*PI;
+  await Promise.all([tween(A,{x:ax-g,y:ay+4*u,rot:rA-.12,pitch:C.aPitch,roll:C.aRoll,side:CSIDE},.32),
+    tween(B,{x:bx+g,y:by+4*u,rot:rB+.12,pitch:C.bPitch,roll:C.bRoll,side:-CSIDE,depth:.4},.32)]);
+  for(let i=0;i<n;i++){
+    await Promise.all([tween(A,{x:ax,y:ay,rot:rA},.09,easeIn),tween(B,{x:bx,y:by,rot:rB},.09,easeIn)]);
+    SFX.clap();sparkBurst(palm.x,palm.y-16*u,7);
+    await Promise.all([tween(A,{x:ax-g*.8,y:ay+3*u,rot:rA-.1},.14,easeOut),tween(B,{x:bx+g*.8,y:by+3*u,rot:rB+.1},.14,easeOut)]);
+  }
+  B.depth=0;goHome(A);goHome(B);await wait(300);
+}
+async function wag(){
+  const g=gloves[1];claim(g);setPose(g,'point',.2);
+  const len=74*u,el=elbowAt(g,1,CX+36*u,'point',.05,WAGROLL,WBEND,len);
+  // palm toward the player, index finger up, forearm rocking on its elbow: "tsk tsk"
+  await toArm(g,el,0,len,{pitch:.05,roll:WAGROLL,bend:WBEND},.32);
+  let cur=0;
+  for(let i=0;i<4;i++){const from=cur,to=i%2?-.26:.26;cur=to;
+    await drive(e=>arm(g,el,from+(to-from)*e,len),.15);if(i===1)SFX.tsk();}
+  await drive(e=>arm(g,el,cur*(1-e),len),.1);goHome(g);
+}
+async function droop(){
+  const[A,B]=gloves;claim(A);claim(B);setPose(A,'relaxed',.3);setPose(B,'relaxed',.3);
+  await Promise.all([tween(A,{y:L.home[0].y+22*u,rot:.45,pitch:1.35,roll:-.8},.45),tween(B,{y:L.home[1].y+22*u,rot:-.45,pitch:1.35,roll:.8},.45)]);
+  await wait(350);goHome(A);goHome(B);
+}
+async function shrug(){
+  const[A,B]=gloves;claim(A);claim(B);setPose(A,'open',.2);setPose(B,'open',.2);
+  await Promise.all([tween(A,{x:L.home[0].x-18*u,y:L.home[0].y-16*u,rot:-.5,roll:-2.2,pitch:.5},.28),tween(B,{x:L.home[1].x+18*u,y:L.home[1].y-16*u,rot:.5,roll:2.2,pitch:.5},.28)]);
+  await wait(250);goHome(A);goHome(B);
+}
+// Riffle cascade between the gloves.
+async function shuffleAnim(){
+  const[A,B]=gloves;claim(A);claim(B);
+  const y=TOP+222*u;setPose(A,'pinch',.2);setPose(B,'open',.2);
+  await Promise.all([tween(A,{x:CX-95*u,y,rot:-.9,pitch:.6,roll:-1},.3),tween(B,{x:CX+95*u,y,rot:.9,pitch:.6,roll:1},.3)]);
+  for(let pass=0;pass<2;pass++){
+    const fromX=pass?CX+70*u:CX-70*u,toX=pass?CX-70*u:CX+70*u;
+    if(pass){setPose(B,'pinch',.15);setPose(A,'open',.15);}
+    const ps=[];
+    for(let i=0;i<20;i++)ps.push(wait(i*26).then(()=>{
+      const c={r:0,s:'♠',x:fromX,y:y+30*u,rot:pass?.4:-.4,flip:0,alpha:1,scale:.78,lift:.5,trail:i%4===0};flying.push(c);SFX.tick();
+      return tween(c,{x:toX,y:y+30*u,rot:pass?-.4:.4},.3,easeInOut,50*u).then(()=>{flying=flying.filter(k=>k!==c);});
+    }));
+    await Promise.all(ps);
+  }
+  goHome(A);goHome(B);await wait(200);
+}
+async function clearTable(){
+  const all=tableCards();dealer.cards=[];hands=[];hiloHand.cards=[];
+  gloves.forEach(g=>{if(g.twirl)goHome(g);});
+  if(!all.length)return;flying.push(...all);SFX.swish();
+  const hp=hatPos();
+  await Promise.all(all.map((c,i)=>wait(i*55).then(()=>{c.trail=true;c.spinMode=false;
+    return tween(c,{x:hp.x,y:hp.y-10*u,scale:.15,alpha:0,rot:c.rot+(rnd()<.5?-1:1)*PI*2},.5,easeIn,40*u);})));
+  sparkBurst(hp.x,hp.y-20*u,14,'210,170,255');SFX.shimmer();
+  flying=flying.filter(c=>!all.includes(c));
+}
+
+/* ---------- idle personality ---------- */
+let nextIdle=4,playSince=0;
+function drum(g){if(g.bob<.9||g.drumT)return;g.drumT=T;for(let p=0;p<2;p++)for(let i=0;i<4;i++)SFX.thud(p*.6+i*.075+.07);}
+async function beckon(g){
+  const id=++g.task,i=gloves.indexOf(g);setPose(g,'point',.3);look(gloves.indexOf(g)?.4:-.4,10);
+  await tween(g,{rot:HOMEROT[i]*.3,y:L.home[i].y+10*u,pitch:.55},.3);if(g.task!==id)return;
+  g.beckonT=T;await wait(1500);if(g.task!==id)return;g.beckonT=0;goHome(g);lookBack();
+}
+// two-handed routines: abort cleanly if the player acts mid-gesture
+function pair(){const[A,B]=gloves;const ids=[++A.task,++B.task];A.drumT=B.drumT=A.beckonT=B.beckonT=0;tween(A,{bob:0},.15);tween(B,{bob:0},.15);
+  return()=>A.task===ids[0]&&B.task===ids[1];}
+function home2(ok){gloves.forEach(g=>tween(g,{depth:0},.3));if(ok()){goHome(gloves[0]);goHome(gloves[1]);}lookBack();}
+async function rubHands(){
+  const[A,B]=gloves,ok=pair();setPose(A,'flat',.25);setPose(B,'flat',.25);look(0,8);
+  const y=L.home[0].y-6*u;
+  await Promise.all([tween(A,{x:CX-24*u,y,rot:-PI/2+.25,pitch:.55,roll:-1.25},.35),tween(B,{x:CX+24*u,y,rot:PI/2-.25,pitch:.55,roll:1.25},.35)]);
+  for(let i=0;i<6&&ok();i++){SFX.rub();
+    await Promise.all([tween(A,{y:y+(i%2?-7:7)*u},.11),tween(B,{y:y+(i%2?7:-7)*u},.11)]);}
+  await wait(150);home2(ok);
+}
+let laced=false;
+async function crackKnuckles(){
+  const[A,B]=gloves,ok=pair();setPose(A,'open',.25);setPose(B,'open',.25);look(0,-4);
+  const y=L.home[0].y-30*u,off=5.6*L.gs,d=7*u;
+  // bring the hands together, fingers pointing at each other, offset by half a finger
+  await Promise.all([tween(A,{x:CX-d-22*u,y:y-off/2,rot:-PI/2,pitch:.3,roll:-.15},.35),tween(B,{x:CX+d+22*u,y:y+off/2,rot:PI/2,pitch:.3,roll:.15},.35)]);
+  if(!ok())return home2(ok);
+  laced=true;setPose(A,'lace',.25);setPose(B,'lace',.25);
+  await Promise.all([tween(A,{x:CX-d},.25),tween(B,{x:CX+d},.25)]);
+  await wait(200);if(!ok()){laced=false;return home2(ok);}
+  // push out and stretch: crack-crack-crack
+  setPose(A,'stretch',.22,easeIn);setPose(B,'stretch',.22,easeIn);
+  await Promise.all([tween(A,{y:y-off/2-14*u,pitch:.05},.24,easeIn),tween(B,{y:y+off/2-14*u,pitch:.05},.24,easeIn)]);
+  SFX.crack();tween(HAT,{dy:-3*u},.1).then(()=>tween(HAT,{dy:0},.2));
+  await wait(420);
+  setPose(A,'open',.2);setPose(B,'open',.2);
+  await Promise.all([tween(A,{x:CX-d-26*u},.2),tween(B,{x:CX+d+26*u},.2)]);
+  laced=false;home2(ok);
+}
+function tipOffset(g,pose,rot,pitch,roll){const G=gloveGeo(g,POSES[pose],pitch,roll);return toScreen({x:0,y:0,rot},G.tip);}
+async function hatTip(){
+  const g=gloves[1],id=++g.task;g.drumT=g.beckonT=0;tween(g,{bob:0},.15);
+  setPose(g,'open',.25);
+  const bx=L.hat.x+36*u,by=L.hat.y+38*u,r=PI-.55,pt=.55,rl=HATROLL,o=tipOffset(g,'grab',r,pt,rl);
+  await tween(g,{x:bx-o.x+6*u,y:by-o.y+10*u,rot:r,pitch:pt,roll:rl},.4);if(g.task!==id)return lookBack();
+  setPose(g,'grab',.18);await tween(g,{x:bx-o.x,y:by-o.y},.18);
+  SFX.shimmer();
+  await Promise.all([tween(HAT,{fwd:1,dy:6*u,tilt:-.06},.32),tween(g,{y:by-o.y+7*u,pitch:pt+.35},.32)]);
+  await wait(420);
+  await Promise.all([tween(HAT,{fwd:0,dy:0,tilt:0},.32),tween(g,{y:by-o.y,pitch:pt},.32)]);
+  setPose(g,'open',.15);await wait(120);
+  if(g.task===id)goHome(g);
+}
+const SHOW_STITCH=true; // the three embroidered lines on the back of the glove
+let HATROLL=-1.2,WAGROLL=PI,WBEND=.75,CSIDE=.6;
+// Roll the hands around each other, then present palm-up toward the player.
+let OFFER={rot:.4,pitch:.55,roll:2.9};
+async function rollOffer(){
+  const[A,B]=gloves,ok=pair();setPose(A,'roll',.25);setPose(B,'roll',.25);look(0,2);
+  // Only the fingers roll: wrists stay apart, fingertips (around the second knuckle)
+  // circle each other, one passing in front and then the other.
+  const cx=CX,cy=L.home[0].y-26*u,R=13*u,ov=3*u,rA=-PI/2+.2,rB=PI/2-.2,pt=.45;
+  const oA=tipOffset(A,'roll',rA,pt,-.5),oB=tipOffset(B,'roll',rB,pt,.5);
+  const at=th=>[{x:cx+ov-oA.x,y:cy-R*Math.sin(th)-oA.y,d:Math.cos(th)},{x:cx-ov-oB.x,y:cy+R*Math.sin(th)-oB.y,d:-Math.cos(th)}];
+  let p=at(PI/2);
+  await Promise.all([tween(A,{x:p[0].x,y:p[0].y,depth:p[0].d*.8,rot:rA,pitch:pt,roll:-.5},.3),tween(B,{x:p[1].x,y:p[1].y,depth:p[1].d*.8,rot:rB,pitch:pt,roll:.5},.3)]);
+  const N=30;
+  for(let k=1;k<=N&&ok();k++){const th=PI/2-k/N*PI*5;p=at(th);
+    if(k%6===0)SFX.rub();
+    await Promise.all([tween(A,{x:p[0].x,y:p[0].y,depth:p[0].d*.8,roll:-.5+Math.cos(th)*.3,pitch:pt-Math.sin(th)*.12},.045,linear),
+                       tween(B,{x:p[1].x,y:p[1].y,depth:p[1].d*.8,roll:.5-Math.cos(th)*.3,pitch:pt+Math.sin(th)*.12},.045,linear)]);}
+  tween(A,{depth:0},.25);tween(B,{depth:0},.25);
+  if(!ok())return home2(ok);
+  // the offer: left hand steps back, right hand opens palm-up toward you
+  goHome(A);setPose(B,'offer',.35);look(.2,10);SFX.shimmer();
+  await tween(B,{x:CX+34*u,y:L.home[1].y+18*u,rot:OFFER.rot,pitch:OFFER.pitch,roll:OFFER.roll},.35,easeOut);
+  sparkBurst(B.tipS.x,B.tipS.y,8);
+  await wait(850);
+  if(ok())goHome(B,.35);lookBack();
+}
+async function tapWrist(){
+  const[A,B]=gloves,ok=pair();setPose(A,'relaxed',.3);setPose(B,'point',.3);
+  await tween(A,{x:CX-40*u,y:L.home[0].y-4*u,rot:-.35,pitch:.75,roll:-1.3},.35);if(!ok())return home2(ok);
+  look(-.6,6);
+  const w=toScreen(glovePose(A,T),A.geo.cuffNear),r=-1.25,o=indexOffset(B,'point',r,.6,.3);
+  const tx=w.x-o.x+4*u,ty=w.y-o.y;
+  await tween(B,{x:tx+14*u,y:ty,rot:r,pitch:.6,roll:.3},.35);
+  for(let i=0;i<2&&ok();i++){await tween(B,{x:tx},.09,easeIn);SFX.tick();await tween(B,{x:tx+12*u},.13);}
+  await wait(250);home2(ok);
+}
+function idleTick(){
+  if(busy||!(state==='bet'||state==='play'||state==='offer')){nextIdle=T+3;return;}
+  if(T<nextIdle)return;nextIdle=T+4+rnd()*4;
+  const r=rnd();
+  if(state==='bet'){if(r<.22)drum(gloves[rnd()<.5?0:1]);else if(r<.42)rubHands();else if(r<.6)crackKnuckles();else if(r<.82)rollOffer();else hatTip();}
+  else if(state==='play'){if(T-playSince>9&&r<.35)tapWrist();else if(r<.55)beckon(gloves[1]);else if(r<.8)rollOffer();else drum(gloves[rnd()<.5?0:1]);}
+  else{if(r<.5)rubHands();else drum(gloves[0]);}
+}
+
+/* ---------- blackjack ---------- */
+async function startRound(){
+  banner=null;lastBet=bet;
+  hands=[{cards:[],bet,result:null}];bet=0;roundActive=true;active=0;state='deal';dealer={cards:[]};save();
+  if(shoe.length<80){shoe=newDeck(6);showBanner('SHUFFLING','','#d8b4ff',1.4);await shuffleAnim();}
+  await dealTo(hands[0],true,1);await dealTo(dealer,true,0);await dealTo(hands[0],true,1);await dealTo(dealer,false,0);
+  const pT=handTotal(hands[0].cards).t,dT=handTotal(dealer.cards).t;
+  if(dT===21||pT===21){await wait(300);await revealHole();await settle();return;}
+  state='play';relayoutAll(false);busy=false;nextIdle=T+3;playSince=T;
+}
+async function doHit(){
+  const h=hands[active];await dealTo(h,true,1);const t=handTotal(h.cards).t;
+  if(t>21){SFX.bust();await wait(300);await advance();}else if(t===21)await advance();else busy=false;
+}
+async function doDouble(){
+  const h=hands[active];credits-=h.bet;h.bet*=2;SFX.chip();save();
+  await dealTo(h,true,1);if(handTotal(h.cards).t>21)SFX.bust();await wait(300);await advance();
+}
+async function doSplit(){
+  const h=hands[active];credits-=h.bet;save();SFX.chip();
+  const nh={cards:[h.cards.pop()],bet:h.bet,split:true,result:null};h.split=true;
+  hands.splice(active+1,0,nh);
+  if(h.cards[0].r===0)h.splitAces=nh.splitAces=true;
+  relayoutAll(false);await wait(280);
+  await dealTo(h,true,1);
+  if(h.splitAces||handTotal(h.cards).t===21)await advance();else{relayoutAll(false);busy=false;}
+}
+async function advance(){
+  while(++active<hands.length){
+    const h=hands[active];relayoutAll(false);
+    if(h.cards.length<2){await wait(200);await dealTo(h,true,1);}
+    if(h.splitAces||handTotal(h.cards).t===21)continue;
+    busy=false;return;
+  }
+  active=-1;relayoutAll(false);await dealerPlay();
+}
+async function dealerPlay(){
+  state='dealer';await revealHole();
+  if(hands.some(h=>handTotal(h.cards).t<=21))
+    while(handTotal(dealer.cards).t<17){await wait(200);await dealTo(dealer,true,0);}
+  await settle();
+}
+async function settle(){
+  state='dealer';await revealHole();
+  const d=handTotal(dealer.cards).t,dBJ=dealer.cards.length===2&&d===21;
+  let stakeBack=0,profit=0;
+  for(const h of hands){
+    const t=handTotal(h.cards).t,bj=!h.split&&hands.length===1&&h.cards.length===2&&t===21;let r;
+    if(t>21)r='bust';else if(bj&&!dBJ)r='bj';else if(dBJ)r=bj?'push':'lose';
+    else if(d>21||t>d)r='win';else if(t===d)r='push';else r='lose';
+    h.result=r;
+    if(r==='bj'){stakeBack+=h.bet;profit+=h.bet*1.5;}else if(r==='win'){stakeBack+=h.bet;profit+=h.bet;}else if(r==='push')stakeBack+=h.bet;
+  }
+  roundActive=false;credits+=stakeBack;pot=profit;save();
+  if(profit>0){
+    const anyBJ=hands.some(h=>h.result==='bj');
+    for(const h of hands)if(h.result==='win'||h.result==='bj')for(const c of h.cards){tween(c,{glow:1},.2).then(()=>tween(c,{glow:0},1.2));}
+    showBanner(anyBJ?'BLACKJACK!':d>21?'DEALER BUSTS!':'YOU WIN!','+'+fmt(profit),'#ffd76a',1.9);
+    anyBJ?SFX.bj():SFX.win();coins(CX,L.midY,anyBJ?50:28);sparkBurst(CX,L.playerY,24);
+    await clap(anyBJ?4:3);state='offer';busy=false;nextIdle=T+4;
+  }else{
+    if(stakeBack>0){showBanner('PUSH','Bet returned','#e8e8e8',1.6);SFX.push();await shrug();await wait(400);}
+    else if(hands.every(h=>h.result==='bust')){showBanner('BUST','','#ff8a8a',1.7);SFX.lose();await wag();}
+    else{showBanner('DEALER WINS','','#ff8a8a',1.7);SFX.lose();await droop();}
+    await wait(700);await endRound();
+  }
+}
+async function endRound(){await clearTable();state='bet';pot=0;streak=0;hands=[];dealer={cards:[]};save();busy=false;nextIdle=T+4;}
+async function collect(){
+  const p=pot;credits+=pot;pot=0;save();SFX.chip();
+  showBanner('COLLECTED','+'+fmt(p),'#7dffa8',1.4);coins(CX,L.playerY,Math.min(60,14+streak*8));
+  await wait(700);await endRound();
+}
+
+/* ---------- double or nothing: the spinning card ---------- */
+async function startHilo(){
+  banner=null;await clearTable();state='hilo';streak=0;hiloDeck=newDeck(1);
+  await dealTo(hiloHand,true,0,hiloDeck);
+  await dealSpinner();busy=false;
+}
+async function dealSpinner(){
+  if(hiloDeck.length<2)hiloDeck=newDeck(1);
+  const c=await dealTo(hiloHand,false,1,hiloDeck);
+  const g=gloves[1];claim(g);setPose(g,'point',.2);
+  const r=.75,pt=.6,rl=.5,o=indexOffset(g,'point',r,pt,rl);
+  await tween(g,{x:c.x+L.cw*.25-o.x,y:c.y-L.ch*.35-o.y,rot:r,pitch:pt,roll:rl},.3);
+  g.twirl=true;sparkBurst(c.x,c.y-L.ch/2,12,'210,170,255');SFX.shimmer();
+  c.spinMode=true;c.spinning=true;c.spinSpeed=0;c.lastK=Math.floor((c.flip-.5)/2);
+  tween(c,{spinSpeed:9},.6,easeIn);
+}
+function updSpinners(dt){
+  for(const c of hiloHand.cards){if(!c.spinMode)continue;
+    if(c.spinning)c.flip+=c.spinSpeed*dt;
+    const k=Math.floor((c.flip-.5)/2);
+    if(k!==c.lastK){c.lastK=k;
+      if(c.final&&c.target-c.flip<1.6){c.r=c.final.r;c.s=c.final.s;}
+      else{c.r=Math.floor(rnd()*13);c.s=SUITS[Math.floor(rnd()*4)];}
+      SFX.tick();if(rnd()<.5)spark(c.x+(rnd()-.5)*L.cw,c.y+(rnd()-.5)*L.ch,0,-30*u,.5,2.5*u,'210,170,255');}
+  }
+}
+async function guess(dir){
+  const base=hiloHand.cards[0],c=hiloHand.cards[1];
+  if(hiloDeck.length<1)hiloDeck=newDeck(1);
+  const fin=hiloDeck.pop();
+  c.final=fin;c.spinning=false;c.target=Math.floor((c.flip+4)/2)*2+1;
+  SFX.stop();
+  await tween(c,{flip:c.target},1.7,easeOut);
+  c.r=fin.r;c.s=fin.s;c.final=null;c.spinMode=false;c.flip=1;
+  const g=gloves[1];g.twirl=false;setPose(g,'open',.2);sparkBurst(c.x,c.y,16);
+  await wait(250);goHome(g);
+  const a=hiloRank(base.r),b=hiloRank(c.r);
+  if(a===b){showBanner('TIE','Push — pot stays '+fmt(pot),'#e8e8e8',1.4);SFX.push();await shrug();await wait(300);}
+  else if((b>a)===(dir>0)){pot*=2;streak++;save();showBanner('DOUBLED!',fmt(pot),'#ffd76a',1.5);SFX.win();
+    tween(c,{glow:1},.2).then(()=>tween(c,{glow:0},1));coins(CX,L.hiloY,24);await clap(2);}
+  else{const lost=pot;pot=0;save();showBanner('SORRY!','Lost '+fmt(lost),'#ff8a8a',1.9);SFX.lose();await wag();await wait(500);await endRound();return;}
+  const old=hiloHand.cards.shift();flying.push(old);SFX.swish();old.trail=true;const hp=hatPos();
+  tween(old,{x:hp.x,y:hp.y,scale:.15,alpha:0,rot:PI*2},.5,easeIn,30*u).then(()=>{flying=flying.filter(k=>k!==old);});
+  relayoutHand(hiloHand,false);await wait(350);
+  await dealSpinner();busy=false;
+}
+
+/* ---------- main loop ---------- */
+function frame(ts){
+  now=ts;const dt=Math.min(.05,(ts-lastTs)/1000);lastTs=ts;T=ts/1000;
+  updateTweens();updSpinners(dt);idleTick();
+  const poses=gloves.map(g=>glovePose(g,T));
+  gloves.forEach((g,i)=>{const p=poses[i];g.geo=gloveGeo(g,liveFlex(g,T),p.pitch,p.roll);g.tipS=toScreen(p,g.geo.tip);
+    if(g.holding){const c=g.holding,d=L.ch*c.scale/2-7*u;c.x=g.tipS.x-Math.sin(p.rot)*d;c.y=g.tipS.y+Math.cos(p.rot)*d;c.rot=p.rot;}});
+  for(const c of [...tableCards(),...flying])if(c.trail&&rnd()<.7)spark(c.x+(rnd()-.5)*L.cw*.6,c.y+(rnd()-.5)*L.ch*.6,(rnd()-.5)*30*u,(rnd()-.5)*30*u,.45,(1.5+rnd()*2)*u,rnd()<.5?'255,225,150':'210,170,255');
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.drawImage(bgCanvas,0,0,W,H);
+  drawMotes(dt);
+  for(const c of flying)drawCard(c);
+  drawHat();
+  const tc=tableCards();
+  for(const c of tc)if(!c.held&&!c.inFlight)drawCard(c);
+  drawPills();
+  gloves.forEach((g,i)=>drawGloveShadow(g,poses[i]));
+  for(const c of tc)if(c.inFlight)drawCard(c);
+  if(laced){drawGlove(gloves[0],poses[0],'base');drawGlove(gloves[1],poses[1],'base');drawGlove(gloves[0],poses[0],'fingers');drawGlove(gloves[1],poses[1],'fingers');}
+  else[0,1].sort((a,b)=>gloves[a].depth-gloves[b].depth).forEach(i=>{const g=gloves[i];if(g.holding)drawCard(g.holding);drawGlove(g,poses[i]);});
+  drawHUD();updParticles(dt);drawBanner();
+  buttons=buildButtons();drawButtons();
+  requestAnimationFrame(frame);
+}
+cv.addEventListener('pointerdown',e=>{
+  audio();const x=e.clientX,y=e.clientY;
+  for(const b of buttons)if(b.on&&x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){pressed={label:b.label,t:now};SFX.tap();b.act();break;}
+});
+document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+document.addEventListener('gesturestart',e=>e.preventDefault());
+document.addEventListener('visibilitychange',save);
+window.addEventListener('resize',resize);
+resize();
+requestAnimationFrame(frame);
+setTimeout(()=>run(async()=>{await wave();await hatTip();busy=false;}),500);
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
