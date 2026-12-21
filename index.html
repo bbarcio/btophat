@@ -621,35 +621,37 @@ function drawButtons(){
 /* ==================================================================
    CHOREOGRAPHY
    ================================================================== */
+// DEAL scales the dealing choreography: 1 = original pace, smaller = faster
+const DEAL=.55;
 async function dealTo(hand,up,gi,src=shoe){
   const g=gloves[gi];claim(g);const side=gi?1:-1,hr=HOMEROLL[gi];
-  setPose(g,'open',.15);
-  await tween(g,{x:L.home[gi].x-side*26*u,y:L.home[gi].y-14*u,rot:HOMEROT[gi],pitch:.75,roll:hr},.16);
+  setPose(g,'open',.15*DEAL);
+  await tween(g,{x:L.home[gi].x-side*26*u,y:L.home[gi].y-14*u,rot:HOMEROT[gi],pitch:.75,roll:hr},.16*DEAL);
   {const t=slotFor(hand,hand.cards.length);look(Math.max(-1,Math.min(1,(t.x-CX)/(120*u))),t.y>L.midY?9:4);}
   // conjure: a quick wrist flourish and a card appears between the fingers
-  tween(g,{roll:hr-side*1.1},.14).then(()=>tween(g,{roll:hr},.16));
-  await wait(130);
+  tween(g,{roll:hr-side*1.1},.14*DEAL).then(()=>tween(g,{roll:hr},.16*DEAL));
+  await wait(130*DEAL);
   const c=makeCard(src.pop());c.scale=.3;c.alpha=0;c.held=true;g.holding=c;
-  c.x=g.tipS.x;c.y=g.tipS.y;tween(c,{alpha:1},.12);
+  c.x=g.tipS.x;c.y=g.tipS.y;tween(c,{alpha:1},.12*DEAL);
   hand.cards.push(c);relayoutHand(hand,false,c);
   sparkBurst(g.tipS.x,g.tipS.y,9,'210,170,255');SFX.flip();
-  setPose(g,'pinch',.12);tween(c,{scale:1},.28,easeOut);
-  await wait(140);
+  setPose(g,'pinch',.12*DEAL);tween(c,{scale:1},.28*DEAL,easeOut);
+  await wait(140*DEAL);
   const p=slotFor(hand,hand.cards.length-1);
   const dx=p.x-g.x,dy=p.y-g.y,dist=Math.hypot(dx,dy),aim=Math.atan2(dy,dx)-PI/2;
   // wind-up: cock the wrist back and lift the fingers
-  await tween(g,{rot:aim+side*.7,pitch:.3,roll:hr+side*.45,y:g.y-10*u},.18,easeOut);
+  await tween(g,{rot:aim+side*.7,pitch:.3,roll:hr+side*.45,y:g.y-10*u},.18*DEAL,easeOut);
   // flick!
-  const fl=tween(g,{rot:aim-side*.3,pitch:1.3,roll:hr-side*.35,y:g.y+6*u},.13,easeIn);
-  await wait(60);
-  setPose(g,'flick',.08,easeOut);
+  const fl=tween(g,{rot:aim-side*.3,pitch:1.3,roll:hr-side*.35,y:g.y+6*u},.13*DEAL,easeIn);
+  await wait(60*DEAL);
+  setPose(g,'flick',.08*DEAL,easeOut);
   g.holding=null;c.held=false;c.inFlight=true;c.trail=true;SFX.swish();
-  const dur=.3+dist/(1400*u),spin=(rnd()<.5?-1:1)*PI*2*(dist>200*u?1.5:1),jit=(rnd()-.5)*.05;
+  const dur=(.3+dist/(1400*u))*(.4+.6*DEAL),spin=(rnd()<.5?-1:1)*PI*2*(dist>200*u?1.5:1),jit=(rnd()-.5)*.05;
   tween(c,{lift:1},dur*.45,easeOut).then(()=>tween(c,{lift:0},dur*.55,easeIn));
   if(up)wait(dur*350).then(()=>{SFX.flip();tween(c,{flip:1},dur*.55);});
   await tween(c,{x:p.x,y:p.y,rot:p.rot+spin+jit},dur,easeOut,Math.min(60*u,dist*.22));
   c.rot=p.rot+jit;c.inFlight=false;c.trail=false;c.lift=0;if(up)c.flip=1;SFX.thwap();
-  await fl;goHome(g);lookBack();
+  await fl;goHome(g,.5*DEAL+.15);lookBack();
   relayoutHand(hand,false);
   return c;
 }
@@ -866,9 +868,12 @@ async function startRound(){
   banner=null;lastBet=bet;
   hands=[{cards:[],bet,result:null}];bet=0;roundActive=true;active=0;state='deal';dealer={cards:[]};save();
   if(shoe.length<80){shoe=newDeck(6);showBanner('SHUFFLING','','#d8b4ff',1.4);await shuffleAnim();}
-  await dealTo(hands[0],true,1);await dealTo(dealer,true,0);await dealTo(hands[0],true,1);await dealTo(dealer,false,0);
+  const d1=dealTo(hands[0],true,1);await wait(330);
+  const d2=dealTo(dealer,true,0);await d1;
+  const d3=dealTo(hands[0],true,1);await d2;await wait(80);
+  const d4=dealTo(dealer,false,0);await Promise.all([d3,d4]);
   const pT=handTotal(hands[0].cards).t,dT=handTotal(dealer.cards).t;
-  if(dT===21||pT===21){await wait(300);await revealHole();await settle();return;}
+  if(dT===21||pT===21){await wait(150);await revealHole();await settle();return;}
   state='play';relayoutAll(false);busy=false;nextIdle=T+3;playSince=T;
 }
 async function doHit(){
@@ -900,7 +905,7 @@ async function advance(){
 async function dealerPlay(){
   state='dealer';await revealHole();
   if(hands.some(h=>handTotal(h.cards).t<=21))
-    while(handTotal(dealer.cards).t<17){await wait(200);await dealTo(dealer,true,0);}
+    while(handTotal(dealer.cards).t<17){await wait(80);await dealTo(dealer,true,0);}
   await settle();
 }
 async function settle(){
