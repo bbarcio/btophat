@@ -622,7 +622,7 @@ function drawButtons(){
    CHOREOGRAPHY
    ================================================================== */
 // DEAL scales the dealing choreography: 1 = original pace, smaller = faster
-const DEAL=.55;
+const DEAL=.8;
 async function dealTo(hand,up,gi,src=shoe){
   const g=gloves[gi];claim(g);const side=gi?1:-1,hr=HOMEROLL[gi];
   setPose(g,'open',.15*DEAL);
@@ -868,9 +868,9 @@ async function startRound(){
   banner=null;lastBet=bet;
   hands=[{cards:[],bet,result:null}];bet=0;roundActive=true;active=0;state='deal';dealer={cards:[]};save();
   if(shoe.length<80){shoe=newDeck(6);showBanner('SHUFFLING','','#d8b4ff',1.4);await shuffleAnim();}
-  const d1=dealTo(hands[0],true,1);await wait(330);
+  const d1=dealTo(hands[0],true,1);await wait(480);
   const d2=dealTo(dealer,true,0);await d1;
-  const d3=dealTo(hands[0],true,1);await d2;await wait(80);
+  const d3=dealTo(hands[0],true,1);await d2;await wait(140);
   const d4=dealTo(dealer,false,0);await Promise.all([d3,d4]);
   const pT=handTotal(hands[0].cards).t,dT=handTotal(dealer.cards).t;
   if(dT===21||pT===21){await wait(150);await revealHole();await settle();return;}
