@@ -21,6 +21,7 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none}
 <canvas id="c"></canvas>
 <script>
 'use strict';
+const GAME_VERSION='v27'; // bump on every change; also bump VERSION in sw.js
 /* ==================================================================
    TOP HAT BLACKJACK  v2
    Floating, articulated white gloves conjure cards from a top hat and
@@ -519,6 +520,10 @@ function drawPills(){
     pill(handCX(k),L.playerY+handLift(k)+L.ch/2+15*u,t,col);
   });
 }
+function drawVersion(){
+  ctx.save();ctx.font=`${9*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.35)';
+  ctx.textAlign='right';ctx.textBaseline='bottom';ctx.fillText(GAME_VERSION,W-8*u,H-6*u);ctx.restore();
+}
 function drawHUD(){
   ctx.textBaseline='middle';const lx=CX-Math.min(W/2-14*u,185*u),rx=CX+Math.min(W/2-14*u,185*u);
   ctx.font=`600 ${10*u}px -apple-system,Helvetica,Arial,sans-serif`;ctx.fillStyle='rgba(255,255,255,.6)';
@@ -1008,7 +1013,7 @@ function frame(ts){
   if(laced){drawGlove(gloves[0],poses[0],'base');drawGlove(gloves[1],poses[1],'base');drawGlove(gloves[0],poses[0],'fingers');drawGlove(gloves[1],poses[1],'fingers');}
   else[0,1].sort((a,b)=>gloves[a].depth-gloves[b].depth).forEach(i=>{const g=gloves[i];if(g.holding)drawCard(g.holding);drawGlove(g,poses[i]);});
   drawHUD();updParticles(dt);drawBanner();
-  buttons=buildButtons();drawButtons();
+  buttons=buildButtons();drawButtons();drawVersion();
   requestAnimationFrame(frame);
 }
 cv.addEventListener('pointerdown',e=>{
